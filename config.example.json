@@ -6,6 +6,7 @@
   "pnl_stop_negative": true,
   "min_account_value": 1000.0,
   "browser_channel": "chrome",
+  "chrome_source_profile": "Default",
   "headless": true,
   "otp_wait_seconds": 120,
   "skip_weekends": true,

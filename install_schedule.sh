@@ -129,20 +129,20 @@ fi
 
 echo "Installed and loaded LaunchAgent: ${PLIST_PATH}"
 echo "Using Python: ${PYTHON_BIN}"
-echo "Scheduled daily run at 09:15 AM (wrapped with caffeinate -i -s -u)."
+echo "Scheduled daily wake/start at 09:14 AM (caffeinate -i -s -u -> --wait-until 09:15:05)."
 
 if [[ "${SKIP_WAKE}" -eq 0 ]]; then
     echo ""
     echo "Current scheduled power events:"
     pmset -g sched || true
     echo ""
-    echo "Configuring macOS wake-from-sleep at 09:14:30 AM Mon-Fri (requires sudo)..."
-    sudo pmset repeat wakeorpoweron MTWRF 09:14:30
+    echo "Configuring macOS wake-from-sleep at 09:14:00 AM Mon-Fri (requires sudo)..."
+    sudo pmset repeat wakeorpoweron MTWRF 09:14:00
     echo "Updated power schedule:"
     pmset -g sched
 else
     echo ""
     echo "Skipped pmset wake configuration (--no-wake)."
     echo "To wake your Mac automatically when asleep, run:"
-    echo "  sudo pmset repeat wakeorpoweron MTWRF 09:14:30"
+    echo "  sudo pmset repeat wakeorpoweron MTWRF 09:14:00"
 fi

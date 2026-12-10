@@ -537,7 +537,6 @@ class TestMainAndExitCodes(unittest.TestCase):
             code = spp.main(["--config", str(bad_cfg)])
             self.assertEqual(code, spp.EXIT_ERROR)
             mock_notify.assert_called_once()
-
             missing_cfg = Path(tmpdir) / "missing.json"
             mock_notify.reset_mock()
             code2 = spp.main(["--config", str(missing_cfg)])
@@ -546,6 +545,65 @@ class TestMainAndExitCodes(unittest.TestCase):
             for handler in list(spp.LOGGER.handlers):
                 handler.close()
             spp.LOGGER.handlers.clear()
+
+    def test_compute_wait_until_seconds(self) -> None:
+        base = dt.datetime(2026, 12, 11, 9, 14, 0)
+        self.assertEqual(spp.compute_wait_until_seconds("09:15:05", now=base), 65.0)
+        self.assertEqual(
+            spp.compute_wait_until_seconds("09:15:05", now=dt.datetime(2026, 12, 11, 9, 16, 0)),
+            0.0,
+        )
+        self.assertEqual(
+            spp.compute_wait_until_seconds("09:15:05", now=dt.datetime(2026, 12, 11, 1, 20, 0)),
+            0.0,
+        )
+        with self.assertRaises(ValueError):
+            spp.compute_wait_until_seconds("invalid", now=base)
+
+    def test_sync_chrome_profile_if_newer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            src_data = root / "chrome"
+            src_prof = src_data / "Default"
+            (src_prof / "IndexedDB" / "https_web.sahi.com_0.indexeddb.leveldb").mkdir(parents=True)
+            (src_prof / "IndexedDB" / "https_web.sahi.com_0.indexeddb.leveldb" / "001.ldb").write_text("new")
+            (src_prof / "Cookies").write_text("cookie-data")
+            (src_data / "Local State").write_text("{}")
+
+            dst_root = root / "bot_profile"
+            with mock.patch("sys.platform", "darwin"):
+                synced = spp.sync_chrome_profile_if_newer(
+                    "Default", chrome_user_data_dir=src_data, target_profile_root=dst_root
+                )
+                self.assertTrue(synced)
+                self.assertTrue((dst_root / "Default" / "Cookies").exists())
+                # Second sync immediately should be skipped since mtimes match
+                synced_again = spp.sync_chrome_profile_if_newer(
+                    "Default", chrome_user_data_dir=src_data, target_profile_root=dst_root
+                )
+                self.assertFalse(synced_again)
+
+    @mock.patch("sahi_pnl_protect.sync_chrome_profile_if_newer")
+    @mock.patch("sahi_pnl_protect.time.sleep")
+    @mock.patch("sahi_pnl_protect.run_automation", side_effect=[spp.EXIT_ERROR, spp.EXIT_OK])
+    def test_run_with_retries_recovers(
+        self, mock_run: mock.Mock, mock_sleep: mock.Mock, mock_sync: mock.Mock
+    ) -> None:
+        cfg = make_default_config()
+        args = spp.parse_args(["--retries", "2", "--retry-delay-seconds", "5"])
+        self.assertEqual(spp.run_with_retries(args, cfg), spp.EXIT_OK)
+        self.assertEqual(mock_run.call_count, 2)
+        mock_sleep.assert_called_once()
+        mock_sync.assert_called_once()
+
+    @mock.patch("sahi_pnl_protect.time.sleep")
+    @mock.patch("sahi_pnl_protect.run_automation", return_value=spp.EXIT_OTP_REQUIRED)
+    def test_run_with_retries_does_not_retry_otp(self, mock_run: mock.Mock, mock_sleep: mock.Mock) -> None:
+        cfg = make_default_config()
+        args = spp.parse_args(["--retries", "2"])
+        self.assertEqual(spp.run_with_retries(args, cfg), spp.EXIT_OTP_REQUIRED)
+        self.assertEqual(mock_run.call_count, 1)
+        mock_sleep.assert_not_called()
 
 
 if __name__ == "__main__":

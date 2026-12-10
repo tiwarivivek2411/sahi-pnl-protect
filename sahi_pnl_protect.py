@@ -12,6 +12,7 @@ import logging.handlers
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -333,8 +334,7 @@ def enter_pin(page: Any, pin: str, selectors: list[str]) -> bool:
                 box.fill(digit)
             return True
 
-        visible_inputs[0].click()
-        visible_inputs[0].fill(pin)
+        _fill_text_input(page, visible_inputs[0], pin)
         return True
     return False
 
@@ -467,8 +467,100 @@ class NetworkRecorder:
                 LOGGER.info("Captured account value from API (%s): %s", response.url, value)
 
 
+def _latest_sahi_idb_mtime(profile_dir: Path) -> float:
+    """Return latest mtime among Sahi IndexedDB files under profile_dir, or 0.0."""
+    idb_dir = profile_dir / "IndexedDB"
+    if not idb_dir.exists():
+        return 0.0
+    latest = 0.0
+    for folder in idb_dir.glob("*sahi*"):
+        if not folder.is_dir():
+            continue
+        for item in folder.rglob("*"):
+            try:
+                latest = max(latest, item.stat().st_mtime)
+            except OSError:
+                continue
+    return latest
+
+
+def sync_chrome_profile_if_newer(
+    source_profile_name: Optional[str],
+    chrome_user_data_dir: Optional[Path] = None,
+    target_profile_root: Optional[Path] = None,
+    force: bool = False,
+) -> bool:
+    """Sync Sahi Chrome session from source_profile_name if its Sahi state is newer."""
+    if not source_profile_name or sys.platform != "darwin":
+        return False
+
+    src_root = chrome_user_data_dir or (Path.home() / "Library/Application Support/Google/Chrome")
+    src_prof = src_root / source_profile_name
+    if not src_prof.exists():
+        return False
+
+    dst_root = target_profile_root or PROFILE_DIR
+    dst_prof = dst_root / "Default"
+    marker_path = dst_root / ".last_sync_source_mtime"
+    src_mtime = _latest_sahi_idb_mtime(src_prof)
+    last_synced_src_mtime = 0.0
+    if marker_path.exists():
+        try:
+            last_synced_src_mtime = float(marker_path.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            last_synced_src_mtime = 0.0
+
+    if not force:
+        if src_mtime <= 0.0 or src_mtime <= last_synced_src_mtime + 1.0:
+            return False
+
+    LOGGER.info(
+        "Syncing newer Sahi session from Chrome profile '%s' into %s.",
+        source_profile_name,
+        dst_root,
+    )
+    if dst_root.exists():
+        shutil.rmtree(dst_root, ignore_errors=True)
+    dst_prof.mkdir(parents=True, exist_ok=True)
+
+    if (src_root / "Local State").exists():
+        shutil.copy2(src_root / "Local State", dst_root / "Local State")
+
+    for name in (
+        "Cookies",
+        "Cookies-journal",
+        "Cookies-wal",
+        "Cookies-shm",
+        "Preferences",
+        "Secure Preferences",
+    ):
+        item = src_prof / name
+        if item.exists():
+            shutil.copy2(item, dst_prof / name)
+
+    for folder in ("Local Storage", "Session Storage"):
+        sp = src_prof / folder
+        if sp.exists():
+            shutil.copytree(sp, dst_prof / folder, ignore=shutil.ignore_patterns("LOCK", "*.lock"))
+
+    idb_src = src_prof / "IndexedDB"
+    if idb_src.exists():
+        idb_dst = dst_prof / "IndexedDB"
+        idb_dst.mkdir(parents=True, exist_ok=True)
+        for item in idb_src.glob("*sahi*"):
+            if item.is_dir():
+                shutil.copytree(
+                    item, idb_dst / item.name, ignore=shutil.ignore_patterns("LOCK", "*.lock")
+                )
+
+    marker_path.write_text(f"{src_mtime:.6f}", encoding="utf-8")
+    return True
+
+
 def launch_browser_context(playwright: Any, config: dict[str, Any], headed: bool) -> Any:
     """Launch a persistent Chromium/Chrome context so device trust cookies persist."""
+    if "sahi" in str(config.get("url", "")).lower():
+        sync_chrome_profile_if_newer(config.get("chrome_source_profile"))
     PROFILE_DIR.mkdir(parents=True, exist_ok=True)
     channel = config.get("browser_channel")
     headless = False if headed else bool(config.get("headless", True))
@@ -980,12 +1072,40 @@ def run_setup(config: dict[str, Any]) -> int:
             context.close()
 
 
+def compute_wait_until_seconds(
+    target_hms: str,
+    now: Optional[dt.datetime] = None,
+    max_wait_seconds: int = 180,
+) -> float:
+    """Return seconds to sleep before target HH:MM[:SS] if within max_wait_seconds."""
+    parts = [int(part) for part in target_hms.strip().split(":")]
+    if len(parts) == 2:
+        hour, minute, second = parts[0], parts[1], 0
+    elif len(parts) == 3:
+        hour, minute, second = parts
+    else:
+        raise ValueError(f"Expected HH:MM or HH:MM:SS, got {target_hms!r}")
+
+    current = now or dt.datetime.now()
+    target = current.replace(hour=hour, minute=minute, second=second, microsecond=0)
+    delta = (target - current).total_seconds()
+    if 0 < delta <= max_wait_seconds:
+        return delta
+    return 0.0
+
+
 def run_automation(args: argparse.Namespace, config: dict[str, Any]) -> int:
     """Execute the daily login, account value check, and P&L Protect setup."""
     should_run, reason = is_trading_day(None, config, force=args.force)
     if not should_run:
         LOGGER.info("Skipping run: %s", reason)
         return EXIT_OK
+
+    if getattr(args, "wait_until", None):
+        wait_s = compute_wait_until_seconds(args.wait_until)
+        if wait_s > 0:
+            LOGGER.info("Pre-market wake buffer: waiting %.1fs until %s...", wait_s, args.wait_until)
+            time.sleep(wait_s)
 
     phone, pin = get_credentials()
     if not pin and not args.inspect:
@@ -1084,9 +1204,56 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument("--inspect", action="store_true", help="Dump visible DOM elements and Sahi API JSON keys")
     parser.add_argument("--headed", action="store_true", help="Show the browser window during execution")
     parser.add_argument("--force", action="store_true", help="Run even on weekends or configured NSE holidays")
+    parser.add_argument(
+        "--wait-until",
+        default=None,
+        help="Wait up to 180s until local HH:MM[:SS] (e.g. 09:15:05) after wake",
+    )
+    parser.add_argument(
+        "--retries",
+        type=int,
+        default=0,
+        help="Number of retry attempts after a failed run (skipped on OTP required)",
+    )
+    parser.add_argument(
+        "--retry-delay-seconds",
+        type=int,
+        default=15,
+        help="Seconds to wait between retries (default: 15)",
+    )
     parser.add_argument("--test-notify", action="store_true", help="Send a test macOS desktop notification and exit")
     parser.add_argument("--verbose", action="store_true", help="Enable debug logging")
     return parser.parse_args(argv)
+
+
+def run_with_retries(args: argparse.Namespace, config: dict[str, Any]) -> int:
+    """Run automation with bounded retries on non-OTP errors (ensuring retry is after 09:15:10 if scheduled)."""
+    retries = max(0, int(getattr(args, "retries", 0)))
+    delay_s = max(1, int(getattr(args, "retry_delay_seconds", 15)))
+    last_code = EXIT_ERROR
+
+    for attempt in range(1, retries + 2):
+        last_code = run_automation(args, config)
+        if last_code == EXIT_OK or last_code == EXIT_OTP_REQUIRED:
+            return last_code
+        if attempt > retries:
+            break
+
+        wait_s = float(delay_s)
+        if getattr(args, "wait_until", None):
+            wait_s = max(wait_s, compute_wait_until_seconds("09:15:10", max_wait_seconds=180))
+        if config.get("chrome_source_profile") and "sahi" in str(config.get("url", "")).lower():
+            sync_chrome_profile_if_newer(config.get("chrome_source_profile"), force=True)
+        LOGGER.warning(
+            "Attempt %d/%d failed (exit=%d); retrying in %.1fs...",
+            attempt,
+            retries + 1,
+            last_code,
+            wait_s,
+        )
+        time.sleep(wait_s)
+
+    return last_code
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -1107,7 +1274,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     if args.setup:
         return run_setup(config)
-    return run_automation(args, config)
+    return run_with_retries(args, config)
 
 
 if __name__ == "__main__":

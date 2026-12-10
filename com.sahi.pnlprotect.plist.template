@@ -13,6 +13,10 @@
         <string>-u</string>
         <string>__PYTHON_BIN__</string>
         <string>__SCRIPT_PATH__</string>
+        <string>--wait-until</string>
+        <string>09:15:05</string>
+        <string>--retries</string>
+        <string>2</string>
     </array>
 
     <key>WorkingDirectory</key>
@@ -23,7 +27,7 @@
         <key>Hour</key>
         <integer>9</integer>
         <key>Minute</key>
-        <integer>15</integer>
+        <integer>14</integer>
     </dict>
 
     <key>StandardOutPath</key>
