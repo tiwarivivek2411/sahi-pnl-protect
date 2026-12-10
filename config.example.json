@@ -1,0 +1,172 @@
+{
+  "url": "https://web.sahi.com",
+  "risk_percent": 1.0,
+  "profit_target_percent": null,
+  "enable_kill_switch": false,
+  "pnl_stop_negative": true,
+  "min_account_value": 1000.0,
+  "browser_channel": "chrome",
+  "headless": true,
+  "otp_wait_seconds": 120,
+  "skip_weekends": true,
+  "nse_holidays": [
+    "2026-01-26",
+    "2026-03-03",
+    "2026-03-26",
+    "2026-03-31",
+    "2026-04-03",
+    "2026-04-14",
+    "2026-05-01",
+    "2026-05-28",
+    "2026-06-26",
+    "2026-09-14",
+    "2026-10-02",
+    "2026-10-20",
+    "2026-11-10",
+    "2026-11-24",
+    "2026-12-25"
+  ],
+  "selectors": {
+    "logged_in_markers": [
+      "flt-semantics[role='button']:has-text('View Profile')",
+      "flt-semantics[role='button']:has-text('View Funds')",
+      "flt-semantics[role='button']:has-text('View your positions')",
+      "text=Positions",
+      "text=Portfolio",
+      "text=Funds",
+      "text=Orders"
+    ],
+    "phone_input": [
+      "input[type='tel']",
+      "input[name*='phone' i]",
+      "input[name*='mobile' i]",
+      "input[placeholder*='mobile' i]",
+      "input[placeholder*='phone' i]"
+    ],
+    "pin_inputs": [
+      "input[placeholder*='pin' i]",
+      "input[name*='pin' i]",
+      "input[aria-label*='pin' i]",
+      "input[type='password']",
+      "input[inputmode='numeric']"
+    ],
+    "otp_markers": [
+      "text=/enter otp/i",
+      "text=/verify otp/i",
+      "input[placeholder*='otp' i]",
+      "input[name*='otp' i]"
+    ],
+    "submit_buttons": [
+      "button[type='submit']",
+      "button:has-text('Continue')",
+      "button:has-text('Login')",
+      "button:has-text('Verify')",
+      "button:has-text('Proceed')",
+      "flt-semantics[role='button']:has-text('Continue')",
+      "flt-semantics[role='button']:has-text('Login')",
+      "flt-semantics[role='button']:has-text('Verify')",
+      "flt-semantics[role='button']:has-text('Proceed')"
+    ],
+    "funds_nav": [
+      "flt-semantics[role='button']:has-text('View Funds')",
+      "a:has-text('Funds')",
+      "button:has-text('Funds')",
+      "a:has-text('Account')",
+      "[data-testid*='funds' i]"
+    ],
+    "modal_close_button": [
+      "flt-semantics[role='button']:has-text('Close')",
+      "button[aria-label='Close']",
+      "button:has-text('Close')"
+    ],
+    "account_value_selectors": [
+      "flt-semantics[role='button']:has-text('For Stocks intraday, Futures & Options')",
+      "flt-semantics[role='button']:has-text('For Stocks delivery')",
+      "[data-testid*='account-value' i]",
+      "[data-testid*='net-value' i]",
+      "[data-testid*='available-margin' i]",
+      "[data-testid*='total-balance' i]"
+    ],
+    "account_value_labels": [
+      "For Stocks intraday, Futures & Options",
+      "For Stocks delivery",
+      "Account Value",
+      "Net Account Value",
+      "Total Capital",
+      "Available Margin",
+      "Available Cash",
+      "Total Funds"
+    ],
+    "positions_nav": [
+      "flt-semantics[role='button']:has-text('View Profile')",
+      "a:has-text('Positions')",
+      "button:has-text('Positions')",
+      "a:has-text('Portfolio')"
+    ],
+    "open_pnl_protect_button": [
+      "flt-semantics[role='button']:has-text('P&L Protect')",
+      "button:has-text('Set P&L Protect')",
+      "button:has-text('P&L Protect')",
+      "text=Set P&L Protect"
+    ],
+    "pnl_stop_switch": [
+      "flt-semantics[role='switch'][aria-label='P&L Stop']"
+    ],
+    "pnl_target_switch": [
+      "flt-semantics[role='switch'][aria-label='P&L Target']"
+    ],
+    "disclaimer_checkbox": [
+      "input[type='checkbox']"
+    ],
+    "disclaimer_accept_button": [
+      "flt-semantics[role='button']:has-text('Agree and continue')",
+      "flt-semantics[role='button']:has-text('Continue')",
+      "button:has-text('Agree and continue')",
+      "button:has-text('Agree')",
+      "button:has-text('Accept')",
+      "button:has-text('Continue')",
+      "button:has-text('Proceed')"
+    ],
+    "risk_disclosure_buttons": [
+      "flt-semantics[role='button']:has-text('I understand')",
+      "button:has-text('I understand')"
+    ],
+    "pnl_stop_input": [
+      "input[name*='stop' i]",
+      "input[name*='loss' i]",
+      "input[placeholder*='loss' i]",
+      "input[placeholder*='stop' i]",
+      "input[aria-label*='P&L Stop' i]",
+      "input[type='text']"
+    ],
+    "profit_target_input": [
+      "input[name*='target' i]",
+      "input[name*='profit' i]",
+      "input[placeholder*='target' i]",
+      "input[placeholder*='profit' i]",
+      "input[aria-label*='Profit Target' i]"
+    ],
+    "kill_switch_toggle": [
+      "flt-semantics[role='group'][aria-label='Enable Kill Switch after trigger']",
+      "input[type='checkbox'][name*='kill' i]",
+      "label:has-text('Kill Switch')"
+    ],
+    "save_pnl_protect_button": [
+      "button:has-text('Confirm')",
+      "button:has-text('Apply')",
+      "button:has-text('Save')",
+      "flt-semantics[role='button']:has-text('Set P&L Protect')",
+      "button:has-text('Set P&L Protect')",
+      "button[type='submit']"
+    ]
+  },
+  "api_account_value_keys": [
+    "account_value",
+    "net_account_value",
+    "total_balance",
+    "available_margin",
+    "net_available",
+    "opening_balance",
+    "available_cash"
+  ]
+}
