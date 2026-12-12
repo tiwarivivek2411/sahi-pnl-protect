@@ -1323,6 +1323,7 @@ def run_automation(args: argparse.Namespace, config: dict[str, Any]) -> int:
     if not pin and not args.inspect:
         LOGGER.error("Missing Sahi PIN. Run `python3 sahi_pnl_protect.py --setup` first.")
         notify_macos("Sahi P&L Protect Error", "Missing PIN in Keychain. Run --setup.")
+        notify_telegram(config, "❌ Sahi P&L Protect Error: Missing PIN in Keychain. Run --setup.")
         return EXIT_ERROR
 
     from playwright.sync_api import sync_playwright
@@ -1417,6 +1418,7 @@ def run_automation(args: argparse.Namespace, config: dict[str, Any]) -> int:
         except Exception as exc:
             LOGGER.exception("Unhandled error during Sahi P&L Protect run: %s", exc)
             notify_macos("Sahi P&L Protect Failed", str(exc)[:120])
+            notify_telegram(config, f"❌ Sahi P&L Protect failed: {str(exc)[:300]}")
             return EXIT_ERROR
         finally:
             context.close()
@@ -1509,6 +1511,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     except (OSError, json.JSONDecodeError, ValueError) as exc:
         LOGGER.error("Failed to load config (%s): %s", args.config, exc)
         notify_macos("Sahi P&L Protect Config Error", str(exc)[:120])
+        notify_telegram({}, f"❌ Sahi P&L Protect config error ({args.config}): {str(exc)[:200]}")
         return EXIT_ERROR
 
     if args.setup_telegram:

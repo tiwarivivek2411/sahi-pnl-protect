@@ -544,13 +544,15 @@ class TestMainAndExitCodes(unittest.TestCase):
         with mock.patch("sahi_pnl_protect.is_trading_day", return_value=(False, "holiday")):
             self.assertEqual(spp.run_automation(args, cfg), spp.EXIT_OK)
 
+    @mock.patch("sahi_pnl_protect.notify_telegram")
     @mock.patch("sahi_pnl_protect.notify_macos")
-    def test_run_automation_missing_pin(self, mock_notify: mock.Mock) -> None:
+    def test_run_automation_missing_pin(self, mock_notify: mock.Mock, mock_tg: mock.Mock) -> None:
         cfg = make_default_config()
         args = spp.parse_args(["--force"])
         with mock.patch("sahi_pnl_protect.get_credentials", return_value=(None, None)):
             self.assertEqual(spp.run_automation(args, cfg), spp.EXIT_ERROR)
             mock_notify.assert_called_once()
+            mock_tg.assert_called_once()
 
     @mock.patch("sahi_pnl_protect.notify_macos")
     def test_main_invalid_config_returns_exit_error(self, mock_notify: mock.Mock) -> None:
