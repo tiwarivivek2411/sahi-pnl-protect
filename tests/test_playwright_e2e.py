@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 import sahi_pnl_protect as spp
+from tests.test_telegram_bot import _MockTelegramState, _start_mock_telegram
 
 
 class MockSahiState:
@@ -51,7 +52,50 @@ class MockSahiHandler(BaseHTTPRequestHandler):
         if self.path == "/":
             if self.state.require_otp:
                 self._send_html(
-                    "<html><body><h1>Verify OTP</h1><input name='otp' placeholder='Enter OTP'/></body></html>"
+                    """
+                    <html><body>
+                      <div id="otp-view">
+                        <h1>Verify OTP</h1>
+                        <input name="otp" placeholder="Enter OTP" />
+                        <button type="submit" id="otp-btn">Verify</button>
+                      </div>
+                      <div id="app-view" style="display:none;">
+                        <nav><a href="#funds" id="nav-funds">Funds</a><a href="#positions" id="nav-positions">Positions</a></nav>
+                        <section id="positions-section" style="display:none;">
+                          <button id="open-pnl">Set P&amp;L Protect</button>
+                          <div id="pnl-modal" style="display:none;">
+                            <input name="pnl_stop" placeholder="P&L Stop" />
+                            <button id="save-pnl">Save</button>
+                          </div>
+                        </section>
+                      </div>
+                      <script>
+                        document.getElementById('otp-btn').addEventListener('click', async () => {
+                          const otp = document.querySelector("input[name='otp']").value;
+                          if (otp === '654321') {
+                            await fetch('/sahi/api/funds');
+                            document.getElementById('otp-view').style.display = 'none';
+                            document.getElementById('app-view').style.display = 'block';
+                          }
+                        });
+                        document.getElementById('nav-positions').addEventListener('click', (e) => {
+                          e.preventDefault();
+                          document.getElementById('positions-section').style.display = 'block';
+                        });
+                        document.getElementById('open-pnl').addEventListener('click', () => {
+                          document.getElementById('pnl-modal').style.display = 'block';
+                        });
+                        document.getElementById('save-pnl').addEventListener('click', async () => {
+                          const stop = document.querySelector("input[name='pnl_stop']").value;
+                          await fetch('/sahi/api/pnl-protect', {
+                            method: 'POST',
+                            headers: {'Content-Type': 'application/json'},
+                            body: JSON.stringify({stop})
+                          });
+                        });
+                      </script>
+                    </body></html>
+                    """
                 )
                 return
             self._send_html(
@@ -314,13 +358,58 @@ class TestPlaywrightEndToEnd(unittest.TestCase):
 
                 with mock.patch.object(spp, "PROFILE_DIR", tmp / "profile"), mock.patch.object(
                     spp, "LOG_DIR", tmp / "logs"
-                ), mock.patch.object(spp, "notify_macos"), mock.patch.dict(
+                ), mock.patch.object(spp, "notify_macos"), mock.patch.object(
+                    spp, "get_telegram_credentials", return_value=(None, None)
+                ), mock.patch.dict(
                     os.environ, {"SAHI_PIN": "4321"}, clear=False
                 ):
                     code = spp.run_automation(spp.parse_args(["--force"]), cfg)
                     self.assertEqual(code, spp.EXIT_OTP_REQUIRED)
                     self.assertTrue((tmp / "logs" / "login_failed.png").exists())
         finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_e2e_telegram_otp_login_and_save_pnl_protect(self) -> None:
+        state = MockSahiState(require_otp=True, api_account_value=300000.0)
+        server, base_url = _start_server(state)
+        tg_state = _MockTelegramState()
+        tg_state.updates_batches = [
+            [],
+            [{"update_id": 100, "message": {"chat": {"id": 555666}, "text": "654321"}}],
+        ]
+        tg_server, tg_base = _start_mock_telegram(tg_state)
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                tmp = Path(tmpdir)
+                cfg = spp.load_config(spp.EXAMPLE_CONFIG_PATH)
+                cfg["url"] = base_url
+                cfg["headless"] = True
+                cfg["telegram_api_base"] = tg_base
+                cfg["otp_wait_seconds"] = 20
+
+                with mock.patch.object(spp, "PROFILE_DIR", tmp / "profile"), mock.patch.object(
+                    spp, "LOG_DIR", tmp / "logs"
+                ), mock.patch.object(spp, "notify_macos"), mock.patch.dict(
+                    os.environ,
+                    {
+                        "SAHI_PIN": "4321",
+                        "TELEGRAM_BOT_TOKEN": "FAKE_TOKEN",
+                        "TELEGRAM_CHAT_ID": "555666",
+                    },
+                    clear=False,
+                ):
+                    code = spp.run_automation(spp.parse_args(["--force"]), cfg)
+
+                self.assertEqual(code, spp.EXIT_OK)
+                self.assertEqual(state.saved_pnl, {"stop": "-3000"})
+                joined = "\n".join(m["text"] for m in tg_state.sent_messages)
+                self.assertIn("requested an OTP", joined)
+                self.assertIn("OTP accepted", joined)
+                self.assertIn("-₹3,000", joined)
+        finally:
+            tg_server.shutdown()
+            tg_server.server_close()
             server.shutdown()
             server.server_close()
 

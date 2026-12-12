@@ -8,7 +8,8 @@
   "browser_channel": "chrome",
   "chrome_source_profile": "Default",
   "headless": true,
-  "otp_wait_seconds": 120,
+  "otp_wait_seconds": 900,
+  "telegram_api_base": "https://api.telegram.org",
   "skip_weekends": true,
   "nse_holidays": [
     "2026-01-26",
@@ -42,7 +43,13 @@
       "input[name*='phone' i]",
       "input[name*='mobile' i]",
       "input[placeholder*='mobile' i]",
-      "input[placeholder*='phone' i]"
+      "input[placeholder*='phone' i]",
+      "input[aria-label*='mobile' i]",
+      "input[aria-label*='email' i]"
+    ],
+    "get_otp_buttons": [
+      "flt-semantics[role='button']:has-text('Get OTP')",
+      "button:has-text('Get OTP')"
     ],
     "pin_inputs": [
       "input[placeholder*='pin' i]",
@@ -51,9 +58,20 @@
       "input[type='password']",
       "input[inputmode='numeric']"
     ],
+    "otp_inputs": [
+      "input[placeholder*='otp' i]",
+      "input[name*='otp' i]",
+      "input[aria-label*='otp' i]",
+      "input[autocomplete='one-time-code']",
+      "input[inputmode='numeric']",
+      "input[type='tel']"
+    ],
     "otp_markers": [
       "text=/enter otp/i",
       "text=/verify otp/i",
+      "flt-semantics:has-text('Resend OTP')",
+      "flt-semantics:has-text('Verify OTP')",
+      "flt-semantics:has-text('Enter OTP')",
       "input[placeholder*='otp' i]",
       "input[name*='otp' i]"
     ],

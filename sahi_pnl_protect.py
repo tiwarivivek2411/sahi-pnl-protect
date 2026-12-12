@@ -19,6 +19,8 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+import telegram_bot
+
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_CONFIG_PATH = BASE_DIR / "config.json"
 EXAMPLE_CONFIG_PATH = BASE_DIR / "config.example.json"
@@ -28,6 +30,8 @@ LOG_DIR = BASE_DIR / "logs"
 KEYCHAIN_SERVICE = "com.sahi.pnlprotect"
 KEYCHAIN_PIN_ACCOUNT = "sahi_pin"
 KEYCHAIN_PHONE_ACCOUNT = "sahi_phone"
+KEYCHAIN_TG_TOKEN_ACCOUNT = "telegram_bot_token"
+KEYCHAIN_TG_CHAT_ACCOUNT = "telegram_chat_id"
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -257,6 +261,22 @@ def get_credentials() -> tuple[Optional[str], Optional[str]]:
     phone = os.environ.get("SAHI_PHONE") or get_keychain_secret(KEYCHAIN_PHONE_ACCOUNT)
     pin = os.environ.get("SAHI_PIN") or get_keychain_secret(KEYCHAIN_PIN_ACCOUNT)
     return phone, pin
+
+
+def get_telegram_credentials() -> tuple[Optional[str], Optional[str]]:
+    """Retrieve (bot_token, chat_id) from environment variables or macOS Keychain."""
+    token = os.environ.get("TELEGRAM_BOT_TOKEN") or get_keychain_secret(KEYCHAIN_TG_TOKEN_ACCOUNT)
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID") or get_keychain_secret(KEYCHAIN_TG_CHAT_ACCOUNT)
+    return token, chat_id
+
+
+def notify_telegram(config: dict[str, Any], message: str) -> bool:
+    """Send a Telegram status message if Telegram credentials are configured."""
+    token, chat_id = get_telegram_credentials()
+    if not token or not chat_id:
+        return False
+    api_base = str(config.get("telegram_api_base", telegram_bot.TELEGRAM_API_BASE))
+    return telegram_bot.send_telegram_message(token, chat_id, message, api_base=api_base)
 
 
 def _find_visible_now(search_root: Any, selectors: list[str]) -> Any:
@@ -670,6 +690,137 @@ def _dismiss_risk_disclosure(page: Any, selectors: dict[str, Any]) -> None:
         page.wait_for_timeout(1500)
 
 
+def _handle_otp_challenge(
+    page: Any,
+    config: dict[str, Any],
+    selectors: dict[str, Any],
+    interactive_otp: bool,
+) -> str:
+    """Resolve an OTP challenge via Telegram bot (if configured) or interactive browser wait."""
+    wait_seconds = int(config.get("otp_wait_seconds", 900))
+    notify_macos(
+        "Sahi P&L Protect: OTP Required",
+        "web.sahi.com requested an OTP. Check Telegram or log in manually.",
+    )
+
+    tg_token, tg_chat_id = get_telegram_credentials()
+    if tg_token and tg_chat_id:
+        api_base = str(config.get("telegram_api_base", telegram_bot.TELEGRAM_API_BASE))
+        offset = telegram_bot.get_latest_update_offset(tg_token, api_base=api_base)
+        mins = max(1, round(wait_seconds / 60))
+        telegram_bot.send_telegram_message(
+            tg_token,
+            tg_chat_id,
+            f"🔐 Sahi requested an OTP to log in. Reply here with the OTP (waiting up to {mins} min).",
+            api_base=api_base,
+        )
+        LOGGER.info("Waiting up to %ds for OTP via Telegram bot...", wait_seconds)
+        deadline = time.monotonic() + wait_seconds
+        while time.monotonic() < deadline:
+            remaining = max(1, int(deadline - time.monotonic()))
+            otp = telegram_bot.poll_for_telegram_otp(
+                tg_token,
+                tg_chat_id,
+                timeout_seconds=remaining,
+                initial_offset=offset,
+                api_base=api_base,
+            )
+            if not otp:
+                break
+            offset = telegram_bot.get_latest_update_offset(tg_token, api_base=api_base)
+            LOGGER.info("Received OTP via Telegram; submitting to web.sahi.com.")
+            otp_selectors = list(selectors.get("otp_inputs", []))
+            if "input[type='text']" not in otp_selectors:
+                otp_selectors.append("input[type='text']")
+            if not enter_pin(page, otp, otp_selectors):
+                telegram_bot.send_telegram_message(
+                    tg_token,
+                    tg_chat_id,
+                    "❌ Could not locate the OTP input box on web.sahi.com.",
+                    api_base=api_base,
+                )
+                return "failed"
+
+            submit_el = find_first_visible(page, selectors["submit_buttons"], timeout_ms=1500)
+            if submit_el is not None:
+                _click_element(submit_el)
+            page.wait_for_timeout(4000)
+            _enable_flutter_semantics(page)
+            _dismiss_risk_disclosure(page, selectors)
+
+            if any_marker_visible(page, selectors["logged_in_markers"], timeout_ms=2500, wait=True):
+                telegram_bot.send_telegram_message(
+                    tg_token, tg_chat_id, "✅ Sahi OTP accepted and logged in.", api_base=api_base
+                )
+                return "logged_in"
+            if find_first_visible(page, selectors["pin_inputs"], timeout_ms=1000) is not None:
+                telegram_bot.send_telegram_message(
+                    tg_token, tg_chat_id, "✅ OTP accepted; entering PIN now...", api_base=api_base
+                )
+                return "pin"
+            telegram_bot.send_telegram_message(
+                tg_token,
+                tg_chat_id,
+                "⚠️ OTP did not complete login yet. Reply with a new OTP if needed.",
+                api_base=api_base,
+            )
+
+        telegram_bot.send_telegram_message(
+            tg_token, tg_chat_id, "⏰ Timed out waiting for Sahi OTP.", api_base=api_base
+        )
+        return "timeout"
+
+    if not interactive_otp:
+        return "failed"
+    return _wait_for_otp(page, selectors, wait_seconds)
+
+
+def _submit_phone_for_otp_if_needed(
+    page: Any,
+    config: dict[str, Any],
+    selectors: dict[str, Any],
+    phone: Optional[str],
+) -> None:
+    """Enter mobile number on login/Get-OTP screen (asking via Telegram if not stored)."""
+    get_otp_btn = find_first_visible(page, selectors.get("get_otp_buttons", []), timeout_ms=1000)
+    phone_selectors = list(selectors["phone_input"])
+    if get_otp_btn is not None and "input[type='text']" not in phone_selectors:
+        phone_selectors.append("input[type='text']")
+
+    phone_el = find_first_visible(page, phone_selectors, timeout_ms=1500)
+    if phone_el is None:
+        return
+
+    resolved_phone = phone
+    if not resolved_phone and get_otp_btn is not None:
+        tg_token, tg_chat_id = get_telegram_credentials()
+        if tg_token and tg_chat_id:
+            api_base = str(config.get("telegram_api_base", telegram_bot.TELEGRAM_API_BASE))
+            offset = telegram_bot.get_latest_update_offset(tg_token, api_base=api_base)
+            telegram_bot.send_telegram_message(
+                tg_token,
+                tg_chat_id,
+                "📱 Sahi needs your mobile number to send an OTP. Reply with your 10-digit number (or save it via --setup).",
+                api_base=api_base,
+            )
+            resolved_phone = telegram_bot.poll_for_telegram_otp(
+                tg_token, tg_chat_id, timeout_seconds=300, initial_offset=offset, api_base=api_base
+            )
+
+    if not resolved_phone:
+        return
+
+    LOGGER.info("Entering registered mobile number.")
+    _fill_text_input(page, phone_el, resolved_phone)
+    pin_already_visible = find_first_visible(page, selectors["pin_inputs"], timeout_ms=500) is not None
+    if not pin_already_visible:
+        action_btn = get_otp_btn or find_first_visible(page, selectors["submit_buttons"], timeout_ms=1500)
+        if action_btn is not None:
+            _click_element(action_btn)
+            page.wait_for_timeout(3000)
+            _enable_flutter_semantics(page)
+
+
 def ensure_logged_in(
     page: Any,
     config: dict[str, Any],
@@ -691,33 +842,17 @@ def ensure_logged_in(
         LOGGER.info("Active session already authenticated.")
         return True
 
-    if phone:
-        phone_el = find_first_visible(page, selectors["phone_input"], timeout_ms=1500)
-        if phone_el is not None:
-            LOGGER.info("Entering registered mobile number.")
-            phone_el.fill(phone)
-            pin_already_visible = find_first_visible(page, selectors["pin_inputs"], timeout_ms=500) is not None
-            if not pin_already_visible:
-                submit_el = find_first_visible(page, selectors["submit_buttons"], timeout_ms=1500)
-                if submit_el is not None:
-                    submit_el.click()
-                    page.wait_for_timeout(2000)
+    _submit_phone_for_otp_if_needed(page, config, selectors, phone)
 
     if any_marker_visible(page, selectors["otp_markers"], timeout_ms=1500):
         LOGGER.warning("OTP challenge detected on web.sahi.com.")
-        notify_macos(
-            "Sahi P&L Protect: OTP Required",
-            "web.sahi.com requested an OTP. Run '--setup' or log in manually.",
-        )
-        if not interactive_otp:
-            return False
-
-        otp_state = _wait_for_otp(page, selectors, int(config.get("otp_wait_seconds", 120)))
+        otp_state = _handle_otp_challenge(page, config, selectors, interactive_otp)
         if otp_state == "logged_in":
             LOGGER.info("Login completed after OTP.")
             return True
-        if otp_state == "timeout":
-            LOGGER.error("Timed out waiting for OTP completion.")
+        if otp_state in ("timeout", "failed"):
+            if otp_state == "timeout":
+                LOGGER.error("Timed out waiting for OTP completion.")
             return False
 
     if not any_marker_visible(page, selectors["logged_in_markers"], timeout_ms=1500):
@@ -728,7 +863,7 @@ def ensure_logged_in(
                     "Complete phone/OTP login in the open Chrome window.",
                 )
                 return _wait_for_interactive_login(
-                    page, selectors, pin, int(config.get("otp_wait_seconds", 120))
+                    page, selectors, pin, int(config.get("otp_wait_seconds", 900))
                 )
             LOGGER.error("Could not locate PIN input field(s) on login screen.")
             return False
@@ -744,7 +879,7 @@ def ensure_logged_in(
 
         submit_el = find_first_visible(page, selectors["submit_buttons"], timeout_ms=1500)
         if submit_el is not None:
-            submit_el.click()
+            _click_element(submit_el)
 
         page.wait_for_timeout(4000)
         _enable_flutter_semantics(page)
@@ -752,17 +887,19 @@ def ensure_logged_in(
 
     if any_marker_visible(page, selectors["otp_markers"], timeout_ms=1500):
         LOGGER.warning("OTP required after PIN submission.")
-        notify_macos(
-            "Sahi P&L Protect: OTP Required",
-            "web.sahi.com asked for OTP after PIN. Run '--setup' to refresh session.",
-        )
-        if not interactive_otp:
-            return False
-        otp_state = _wait_for_otp(page, selectors, int(config.get("otp_wait_seconds", 120)))
+        otp_state = _handle_otp_challenge(page, config, selectors, interactive_otp)
         if otp_state == "logged_in":
             LOGGER.info("Login completed after post-PIN OTP.")
             return True
-        return False
+        if otp_state == "pin" and pin and enter_pin(page, pin, selectors["pin_inputs"]):
+            submit_el = find_first_visible(page, selectors["submit_buttons"], timeout_ms=1500)
+            if submit_el is not None:
+                _click_element(submit_el)
+            page.wait_for_timeout(4000)
+            _enable_flutter_semantics(page)
+            _dismiss_risk_disclosure(page, selectors)
+        else:
+            return False
 
     logged_in = any_marker_visible(page, selectors["logged_in_markers"], timeout_ms=5000, wait=True)
     if logged_in:
@@ -1026,6 +1163,81 @@ def dump_inspect_diagnostics(page: Any, recorder: NetworkRecorder) -> None:
     LOGGER.info("Wrote DOM & API diagnostic snapshot to %s", out_path)
 
 
+def run_setup_telegram(config: dict[str, Any]) -> int:
+    """Save Telegram bot token and auto-discover chat_id into macOS Keychain."""
+    print("\n=== Telegram OTP Bot Setup ===")
+    print("1. Open @BotFather in Telegram -> send /newbot -> copy the bot token.")
+    print("2. Open your new bot in Telegram so it is ready to receive /start.\n")
+
+    existing_token, existing_chat = get_telegram_credentials()
+    entered_token = getpass.getpass(
+        "Paste Telegram Bot Token (hidden, Enter to keep existing): "
+    ).strip()
+    token = entered_token or existing_token or ""
+    if not token:
+        print("No Telegram bot token provided; aborting.")
+        return EXIT_ERROR
+
+    save_keychain_secret(KEYCHAIN_TG_TOKEN_ACCOUNT, token)
+    print("Saved Telegram bot token in macOS Keychain.")
+
+    api_base = str(config.get("telegram_api_base", telegram_bot.TELEGRAM_API_BASE))
+    print("\nNow open your bot in Telegram and tap Start (or send 'hi') within 120s...")
+    found = telegram_bot.discover_chat_id(token, wait_seconds=120, api_base=api_base)
+    if found is None:
+        if existing_chat:
+            print(f"No new message seen; keeping existing chat_id ({existing_chat}).")
+            return EXIT_OK
+        print("Timed out waiting for your /start message in Telegram.")
+        return EXIT_ERROR
+
+    chat_id, label = found
+    save_keychain_secret(KEYCHAIN_TG_CHAT_ACCOUNT, chat_id)
+    telegram_bot.send_telegram_message(
+        token,
+        chat_id,
+        "✅ Sahi P&L Protect Telegram OTP bot connected! You will receive OTP prompts and daily P&L Protect status here.",
+        api_base=api_base,
+    )
+    print(f"Connected Telegram chat for '{label}' (chat_id={chat_id}) and saved in macOS Keychain.")
+    return EXIT_OK
+
+
+def _wait_for_apply_window(
+    page: Any,
+    config: dict[str, Any],
+    recorder: NetworkRecorder,
+    apply_at: str,
+    phone: Optional[str],
+    pin: Optional[str],
+    interactive_otp: bool,
+) -> bool:
+    """Keep Playwright session alive until apply_at (e.g. 09:15:05), then refresh before P&L Protect."""
+    wait_s = compute_wait_until_seconds(apply_at, max_wait_seconds=1200)
+    if wait_s <= 0:
+        return True
+
+    LOGGER.info(
+        "Login succeeded early. Waiting %.1fs until %s (market open) before setting P&L Protect...",
+        wait_s,
+        apply_at,
+    )
+    notify_telegram(
+        config,
+        f"✅ Sahi logged in. Holding session until {apply_at} to set 1% P&L Protect.",
+    )
+    remaining = wait_s
+    while remaining > 0:
+        chunk_ms = int(min(15.0, remaining) * 1000)
+        page.wait_for_timeout(max(500, chunk_ms))
+        remaining = compute_wait_until_seconds(apply_at, max_wait_seconds=1200)
+
+    recorder.captured_value = None
+    recorder.captured_priority = None
+    recorder.limits_rupees = None
+    return ensure_logged_in(page, config, phone, pin, interactive_otp=interactive_otp)
+
+
 def run_setup(config: dict[str, Any]) -> int:
     """Interactively save credentials in macOS Keychain and warm up the browser session."""
     print("\n=== Sahi P&L Protect Initial Setup ===")
@@ -1139,7 +1351,24 @@ def run_automation(args: argparse.Namespace, config: dict[str, Any]) -> int:
                 if any_marker_visible(page, config["selectors"]["otp_markers"], timeout_ms=500):
                     return EXIT_OTP_REQUIRED
                 notify_macos("Sahi P&L Protect Error", "Login failed. Check logs/login_failed.png.")
+                notify_telegram(config, "❌ Sahi login failed. Check logs/login_failed.png.")
                 return EXIT_ERROR
+
+            if getattr(args, "apply_at", None):
+                if not _wait_for_apply_window(
+                    page,
+                    config,
+                    recorder,
+                    args.apply_at,
+                    phone,
+                    pin,
+                    interactive_otp=args.headed,
+                ):
+                    LOG_DIR.mkdir(parents=True, exist_ok=True)
+                    page.screenshot(path=str(LOG_DIR / "login_failed.png"))
+                    notify_macos("Sahi P&L Protect Error", "Session expired before 9:15 AM.")
+                    notify_telegram(config, "❌ Sahi session expired before 9:15 AM.")
+                    return EXIT_ERROR
 
             account_value = extract_account_value(page, config, recorder)
             if account_value is None:
@@ -1147,15 +1376,15 @@ def run_automation(args: argparse.Namespace, config: dict[str, Any]) -> int:
                 page.screenshot(path=str(LOG_DIR / "account_value_error.png"))
                 LOGGER.error("Failed to determine account value. Run with --inspect to check selectors/API.")
                 notify_macos("Sahi P&L Protect Error", "Could not read account value. Check logs.")
+                notify_telegram(config, "❌ Could not read Sahi account value at 9:15 AM.")
                 return EXIT_ERROR
 
             min_val = float(config.get("min_account_value", 0.0))
             if account_value < min_val:
                 LOGGER.error("Account value %.2f is below min_account_value %.2f; aborting.", account_value, min_val)
-                notify_macos(
-                    "Sahi P&L Protect Aborted",
-                    f"Account value {format_inr(account_value)} is below minimum {format_inr(min_val)}.",
-                )
+                msg = f"Account value {format_inr(account_value)} is below minimum {format_inr(min_val)}."
+                notify_macos("Sahi P&L Protect Aborted", msg)
+                notify_telegram(config, f"⚠️ Sahi P&L Protect aborted: {msg}")
                 return EXIT_ERROR
 
             risk_pct = float(config.get("risk_percent", 1.0))
@@ -1177,13 +1406,13 @@ def run_automation(args: argparse.Namespace, config: dict[str, Any]) -> int:
                 LOG_DIR.mkdir(parents=True, exist_ok=True)
                 page.screenshot(path=str(LOG_DIR / "pnl_protect_error.png"))
                 notify_macos("Sahi P&L Protect Error", "Failed to apply P&L Protect. Check logs.")
+                notify_telegram(config, "❌ Failed to apply Sahi P&L Protect. Check logs/pnl_protect_error.png.")
                 return EXIT_ERROR
 
             status_prefix = "[DRY RUN] " if args.dry_run else ""
-            notify_macos(
-                f"{status_prefix}Sahi P&L Protect Active",
-                f"Stop set to -{format_inr(stop_amount)} ({risk_pct:g}% of {format_inr(account_value)})",
-            )
+            summary = f"Stop set to -{format_inr(stop_amount)} ({risk_pct:g}% of {format_inr(account_value)})"
+            notify_macos(f"{status_prefix}Sahi P&L Protect Active", summary)
+            notify_telegram(config, f"✅ {status_prefix}Sahi P&L Protect Active: {summary}")
             return EXIT_OK
         except Exception as exc:
             LOGGER.exception("Unhandled error during Sahi P&L Protect run: %s", exc)
@@ -1200,6 +1429,11 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     )
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH, help="Path to config.json")
     parser.add_argument("--setup", action="store_true", help="Save PIN in macOS Keychain and authenticate once")
+    parser.add_argument(
+        "--setup-telegram",
+        action="store_true",
+        help="Configure Telegram bot token & chat ID in macOS Keychain for remote OTP",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Compute and fill values without clicking Save")
     parser.add_argument("--inspect", action="store_true", help="Dump visible DOM elements and Sahi API JSON keys")
     parser.add_argument("--headed", action="store_true", help="Show the browser window during execution")
@@ -1207,7 +1441,12 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--wait-until",
         default=None,
-        help="Wait up to 180s until local HH:MM[:SS] (e.g. 09:15:05) after wake",
+        help="Wait up to 180s until local HH:MM[:SS] (e.g. 09:00:05) after wake before login",
+    )
+    parser.add_argument(
+        "--apply-at",
+        default=None,
+        help="After login, hold session until local HH:MM[:SS] (e.g. 09:15:05) before setting P&L Protect",
     )
     parser.add_argument(
         "--retries",
@@ -1272,6 +1511,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         notify_macos("Sahi P&L Protect Config Error", str(exc)[:120])
         return EXIT_ERROR
 
+    if args.setup_telegram:
+        return run_setup_telegram(config)
     if args.setup:
         return run_setup(config)
     return run_with_retries(args, config)

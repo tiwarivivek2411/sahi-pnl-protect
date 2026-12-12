@@ -381,13 +381,38 @@ class TestLoginAndDomHelpers(unittest.TestCase):
         # Submit button should be clicked ONLY ONCE after both phone and PIN are filled
         self.assertEqual(submit_btn.clicked, 1)
 
+    @mock.patch("sahi_pnl_protect.get_telegram_credentials", return_value=(None, None))
     @mock.patch("sahi_pnl_protect.notify_macos")
-    def test_ensure_logged_in_otp_noninteractive_fails(self, mock_notify: mock.Mock) -> None:
+    def test_ensure_logged_in_otp_noninteractive_fails(
+        self, mock_notify: mock.Mock, mock_tg: mock.Mock  # noqa: ARG002
+    ) -> None:
         cfg = make_default_config()
         page = FakePage()
         page.locators["text=/enter otp/i"] = FakeLocator(visible=True)
         self.assertFalse(spp.ensure_logged_in(page, cfg, None, "4321", interactive_otp=False))
         mock_notify.assert_called_once()
+
+    @mock.patch("sahi_pnl_protect.ensure_logged_in", return_value=True)
+    @mock.patch("sahi_pnl_protect.notify_telegram")
+    @mock.patch("sahi_pnl_protect.compute_wait_until_seconds", side_effect=[30.0, 0.0])
+    def test_wait_for_apply_window_waits_then_refreshes(
+        self,
+        mock_wait: mock.Mock,
+        mock_tg: mock.Mock,
+        mock_login: mock.Mock,
+    ) -> None:
+        cfg = make_default_config()
+        page = FakePage()
+        rec = spp.NetworkRecorder(["account_value"])
+        rec.captured_value = 1000.0
+        ok = spp._wait_for_apply_window(
+            page, cfg, rec, "09:15:05", None, "2204", interactive_otp=False
+        )
+        self.assertTrue(ok)
+        self.assertIsNone(rec.captured_value)
+        mock_tg.assert_called_once()
+        mock_login.assert_called_once()
+        self.assertGreaterEqual(mock_wait.call_count, 2)
 
     def test_extract_account_value_api_selector_and_label(self) -> None:
         cfg = make_default_config()

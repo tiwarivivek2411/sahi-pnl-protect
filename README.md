@@ -1,13 +1,14 @@
 # Sahi P&L Protect Automation
 
-Automates daily login to [`web.sahi.com`](https://web.sahi.com) using your PIN, reads your current account value from Sahi, calculates 1% of account value (rounded to the nearest ₹1), and sets **P&L Protect** daily at **9:15 AM** on macOS—even if your Mac is asleep.
+Automates daily login to [`web.sahi.com`](https://web.sahi.com) at **9:00 AM** (using your PIN, with a **15-minute Telegram OTP bot fallback** before market open on rare OTP days), reads your current account value from Sahi, calculates 1% of account value (rounded to the nearest ₹1), and sets **P&L Protect** at **9:15 AM** on macOS—even if your Mac is asleep.
 
 ## Files
 
-- `sahi_pnl_protect.py` — Main automation CLI (Keychain credentials, persistent Chrome session, PIN login, Funds extraction, P&L Protect configuration, macOS notifications, `--inspect` diagnostics).
+- `sahi_pnl_protect.py` — Main automation CLI (Keychain credentials, persistent Chrome session, PIN login, Telegram OTP fallback, two-stage 9:00 login → 9:15 P&L Protect execution, macOS/Telegram notifications, `--inspect` diagnostics).
+- `telegram_bot.py` — Lightweight Telegram Bot API helper (`urllib.request`, no extra packages) for sending OTP prompts/status and polling your OTP reply.
 - `config.example.json` — Default configuration, 2026 NSE holidays, CSS/text selectors, and API JSON keys.
-- `com.sahi.pnlprotect.plist.template` — `launchd` LaunchAgent template (`StartCalendarInterval` at `09:15`, wrapped with `caffeinate -i -s -u`).
-- `install_schedule.sh` — Installs the LaunchAgent and configures `pmset` wake-from-sleep at `09:14:30 AM` Mon–Fri.
+- `com.sahi.pnlprotect.plist.template` — `launchd` LaunchAgent template (`StartCalendarInterval` at `08:59`, wrapped with `caffeinate -i -s -u`, logging in at `09:00:05` and applying P&L Protect at `09:15:05`).
+- `install_schedule.sh` — Installs the LaunchAgent and configures `pmset` wake-from-sleep at `08:59 AM` Mon–Fri.
 - `uninstall_schedule.sh` — Unloads/removes the LaunchAgent and cancels the `pmset` wake schedule.
 - `tests/` — Unit tests and real headless-Chrome Playwright end-to-end tests against a local mock server.
 
@@ -47,6 +48,14 @@ Copy `config.example.json` to `config.json` if you want to customize settings (e
    .venv/bin/python sahi_pnl_protect.py --inspect --force
    ```
 
+3. **Configure Telegram Bot for Rare OTP Days (Recommended):**
+   - Message `@BotFather` in Telegram → `/newbot` → copy the bot token.
+   - Run:
+     ```bash
+     .venv/bin/python sahi_pnl_protect.py --setup-telegram
+     ```
+   - Paste your bot token, then open your bot in Telegram and tap **Start** (or send `hi`). Your `bot_token` and `chat_id` are saved securely in **macOS Keychain**.
+
 4. Verify macOS notifications work:
 
    ```bash
@@ -62,8 +71,8 @@ Run the installer **without** `sudo` (it will prompt for `sudo` only when config
 ```
 
 What this configures:
-- **Wake from sleep**: `sudo pmset repeat wakeorpoweron MTWRF 09:14:30` wakes the Mac 30 seconds before market open on weekdays (safely inside macOS's 1-minute idle sleep window) so Wi-Fi and DNS settle before 9:15 AM. `sahi_pnl_protect.py` also retries initial page navigation (up to 6 attempts) if Wi-Fi takes a few extra seconds after wake.
-- **LaunchAgent**: `~/Library/LaunchAgents/com.sahi.pnlprotect.plist` triggers at `09:15` daily, wrapped with `/usr/bin/caffeinate -i -s -u` so macOS does not go back to sleep mid-run.
+- **Wake from sleep**: `sudo pmset repeat wakeorpoweron MTWRF 08:59:00` wakes the Mac at **8:59 AM** on weekdays.
+- **LaunchAgent**: `~/Library/LaunchAgents/com.sahi.pnlprotect.plist` triggers immediately at `08:59` wrapped with `/usr/bin/caffeinate -i -s -u`, logs in at **`09:00:05`** (giving up to 15 minutes for Telegram OTP if ever prompted), holds the session until **`09:15:05`**, and sets P&L Protect (with `--retries 2`).
 - **Non-trading days**: Weekends and dates in `nse_holidays` are skipped automatically (exit code `0`).
 
 ### Important macOS Notes
